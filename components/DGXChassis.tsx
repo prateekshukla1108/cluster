@@ -1,99 +1,152 @@
 import React from 'react';
-import { DGXNode } from '../types';
-import { RAIL_COLORS } from '../constants';
+import { DGXNode, NodeType } from '../types';
+import { RAIL_COLORS, PORT_MAPPING_TEMPLATE } from '../constants';
 
 interface Props {
   node: DGXNode;
   highlightRail?: number | null;
+  showEducationalInfo?: boolean;
 }
 
-const DGXChassis: React.FC<Props> = ({ node, highlightRail }) => {
-  if (node.type === 'UFM_MGMT') {
+/**
+ * DGX H100 Chassis Visualization (Rear View)
+ * 
+ * Accurately depicts the compute tray with 4 OSFP cages containing
+ * ConnectX-7 NICs for the external InfiniBand fabric.
+ * 
+ * IMPORTANT DISTINCTION:
+ * - These are NOT NVSwitch/NVLink ports (that's internal, not visible here)
+ * - These are ConnectX-7 InfiniBand NICs for inter-node communication
+ */
+const DGXChassis: React.FC<Props> = ({ node, highlightRail, showEducationalInfo = false }) => {
+  
+  if (node.type === NodeType.UFM_MGMT) {
     return (
-      <div className="w-full h-32 bg-gray-800 border-2 border-dashed border-gray-600 rounded flex items-center justify-center">
+      <div className="w-full h-28 bg-gray-800 border-2 border-dashed border-gray-600 rounded flex items-center justify-center">
         <div className="text-center">
-          <h3 className="text-gray-400 font-mono text-sm">UFM / MGMT NODES</h3>
-          <p className="text-xs text-gray-500">Occupies Slot 1</p>
+          <h3 className="text-gray-400 font-mono text-sm">UFM MANAGEMENT</h3>
+          <p className="text-[10px] text-gray-500 mt-1">Unified Fabric Manager</p>
         </div>
       </div>
     );
   }
 
-  // Helper to get port color based on rail
-  const getPortStyle = (portIndex: number) => {
-    // Determine which port from the node.ports array matches this physical location visually
-    // Layout: 4 Modules horizontally.
-    // Mod 1 (Left): OSFP 1, OSFP 2
-    // Mod 0 (Right): OSFP 3, OSFP 4
-    // Wait, visual layout is usually: [Mod1-C1][Mod1-C2] [Mod0-C1][Mod0-C2]
-    // Let's map standard 0-3 index to the relevant port objects for display
-    
-    // We map the physical layout left-to-right (Rear View)
-    // Cages: [OSFP 1] [OSFP 2] [OSFP 3] [OSFP 4]
-    // Ports: Each has P1 (Top/Right) and P2 (Bottom/Left) usually, but for simple blocks:
-    
-    // Let's match based on Label text to find the rail
-    const cageLabels = ['OSFP 1', 'OSFP 2', 'OSFP 3', 'OSFP 4'];
-    const cage = cageLabels[portIndex];
-    
-    const portsInCage = node.ports.filter(p => p.portLabel.startsWith(cage));
-    
+  // Group ports by OSFP cage for rendering
+  const cages = [1, 2, 3, 4].map(cageNum => {
+    const cagePorts = node.ports.filter(p => {
+      const template = PORT_MAPPING_TEMPLATE.find(t => t.label === p.portLabel);
+      return template?.cage === cageNum;
+    });
+    return { cageNum, ports: cagePorts };
+  });
+
+  const renderOSFPCage = (cageNum: number, ports: typeof node.ports) => {
+    // Sort ports: P1 first, P2 second
+    const sortedPorts = [...ports].sort((a, b) => {
+      const aPort = a.portLabel.includes('P1') ? 1 : 2;
+      const bPort = b.portLabel.includes('P1') ? 1 : 2;
+      return aPort - bPort;
+    });
+
     return (
-      <div className="flex flex-col gap-1 bg-gray-900 p-1 rounded border border-gray-700">
-        <span className="text-[8px] text-gray-500 text-center uppercase tracking-tighter">{cage}</span>
-        <div className="flex gap-1">
-            {portsInCage.map(p => {
-                const isDimmed = highlightRail && highlightRail !== p.railId;
-                return (
-                    <div 
-                        key={p.portLabel} 
-                        className={`w-3 h-6 rounded-sm transition-all duration-300 ${isDimmed ? 'opacity-20 grayscale' : 'opacity-100'}`}
-                        style={{ backgroundColor: RAIL_COLORS[p.railId], boxShadow: isDimmed ? 'none' : `0 0 8px ${RAIL_COLORS[p.railId]}` }}
-                        title={`${p.portLabel} -> Rail ${p.railId} (GPU ${p.gpuId})`}
-                    />
-                )
-            })}
+      <div key={cageNum} className="flex flex-col items-center">
+        <span className="text-[7px] text-gray-500 mb-0.5">OSFP {cageNum}</span>
+        <div className="flex gap-0.5 bg-gray-950 p-1 rounded border border-gray-700">
+          {sortedPorts.map(port => {
+            const isDimmed = highlightRail !== null && highlightRail !== port.railId;
+            return (
+              <div
+                key={port.portLabel}
+                className={`w-3 h-5 rounded-sm transition-all duration-300 cursor-pointer
+                  ${isDimmed ? 'opacity-15' : 'opacity-100'}`}
+                style={{ 
+                  backgroundColor: RAIL_COLORS[port.railId],
+                  boxShadow: isDimmed ? 'none' : `0 0 6px ${RAIL_COLORS[port.railId]}40`
+                }}
+                title={`${port.portLabel}\n${port.nicId} → GPU ${port.gpuId}\nRail ${port.railId} → ${port.connectedLeafId}`}
+              />
+            );
+          })}
         </div>
+        <span className="text-[6px] text-gray-600 mt-0.5">
+          {sortedPorts.map(p => `G${p.gpuId}`).join(' ')}
+        </span>
       </div>
     );
   };
 
   return (
-    <div className="relative w-full bg-gray-900 rounded-md border border-gray-700 overflow-hidden group hover:border-nvidia transition-colors">
+    <div className="relative w-full bg-gray-900 rounded-md border border-gray-700 overflow-hidden 
+                    group hover:border-green-500/50 transition-colors">
+      
       {/* Chassis Header */}
       <div className="bg-gray-800 px-2 py-1 flex justify-between items-center border-b border-gray-700">
         <span className="text-xs font-mono font-bold text-gray-300">{node.id}</span>
-        <span className="text-[10px] text-nvidia tracking-wider">DGX H100</span>
+        <span className="text-[9px] text-green-500 tracking-wider font-medium">DGX H100</span>
       </div>
 
-      {/* Rear Panel Simulation */}
-      <div className="p-2 grid grid-cols-[3fr_1fr] gap-4 h-24">
+      {/* Main Panel - Rear View */}
+      <div className="p-2 flex gap-2 h-[88px]">
         
-        {/* Compute Tray (Left/Center) - Cedar-7 Modules */}
-        <div className="bg-gray-950 rounded border border-gray-800 p-1 flex flex-col justify-center">
-             <div className="text-[8px] text-gray-600 mb-1 text-center">COMPUTE FABRIC (NVLINK SWITCH / CEDAR-7)</div>
-             <div className="flex justify-center gap-2">
-                {[0, 1, 2, 3].map(i => (
-                    <div key={i}>{getPortStyle(i)}</div>
-                ))}
-             </div>
-        </div>
-
-        {/* IO Tray (Right) - PCIe */}
-        <div className="bg-gray-950 rounded border border-gray-800 p-1 flex flex-col items-center justify-around">
-            <div className="text-[8px] text-gray-600 text-center">STORAGE/MGMT</div>
-            <div className="w-full h-3 bg-purple-900/50 rounded border border-purple-500/30"></div>
-            <div className="w-full h-3 bg-purple-900/50 rounded border border-purple-500/30"></div>
-            <div className="w-full h-3 bg-blue-900/50 rounded border border-blue-500/30 mt-2"></div>
-        </div>
-
-      </div>
-      
-      {/* PSU Indicators */}
-      <div className="absolute bottom-0 w-full flex justify-between px-4 pb-1">
-          <div className="flex gap-1">
-            {[1,2,3,4,5,6].map(i => <div key={i} className="w-2 h-1 bg-green-500 rounded-full animate-pulse"></div>)}
+        {/* Compute Tray - ConnectX-7 Ports */}
+        <div className="flex-1 bg-gray-950 rounded border border-gray-800 p-1.5 flex flex-col">
+          {/* CORRECTED LABEL: This is ConnectX-7, NOT NVSwitch */}
+          <div className="text-[7px] text-gray-500 mb-1 text-center tracking-wide">
+            COMPUTE FABRIC · ConnectX-7 NICs
           </div>
+          
+          {/* Module Layout */}
+          <div className="flex-1 flex items-center justify-center gap-3">
+            {/* Module 1 (Left) */}
+            <div className="flex gap-1">
+              {renderOSFPCage(1, cages[0].ports)}
+              {renderOSFPCage(2, cages[1].ports)}
+            </div>
+            
+            {/* Divider */}
+            <div className="w-px h-8 bg-gray-700" />
+            
+            {/* Module 0 (Right) */}
+            <div className="flex gap-1">
+              {renderOSFPCage(3, cages[2].ports)}
+              {renderOSFPCage(4, cages[3].ports)}
+            </div>
+          </div>
+          
+          <div className="text-[6px] text-gray-600 text-center mt-1">
+            InfiniBand NDR · 400 Gb/s per port
+          </div>
+        </div>
+
+        {/* IO Tray - Storage/Management */}
+        <div className="w-16 bg-gray-950 rounded border border-gray-800 p-1 flex flex-col items-center justify-center gap-1">
+          <span className="text-[6px] text-gray-600">STORAGE</span>
+          <div className="w-full h-2 bg-purple-900/40 rounded border border-purple-700/30" />
+          <div className="w-full h-2 bg-purple-900/40 rounded border border-purple-700/30" />
+          <span className="text-[6px] text-gray-600 mt-1">MGMT</span>
+          <div className="w-full h-2 bg-blue-900/40 rounded border border-blue-700/30" />
+        </div>
+      </div>
+
+      {/* Educational Overlay */}
+      {showEducationalInfo && (
+        <div className="absolute inset-0 bg-black/90 flex items-center justify-center p-2 opacity-0 
+                        group-hover:opacity-100 transition-opacity pointer-events-none">
+          <div className="text-[8px] text-gray-300 space-y-1">
+            <p className="text-green-400 font-bold">DGX H100 Compute Fabric</p>
+            <p>• 8 ConnectX-7 NICs (one per GPU)</p>
+            <p>• Each connects to its rail's leaf switch</p>
+            <p>• Enables GPU-direct RDMA across nodes</p>
+            <p className="text-gray-500 mt-2">NVSwitch (internal) connects GPUs within node</p>
+          </div>
+        </div>
+      )}
+
+      {/* Power Indicators */}
+      <div className="absolute bottom-1 left-2 flex gap-0.5">
+        {[1, 2, 3, 4, 5, 6].map(i => (
+          <div key={i} className="w-1.5 h-0.5 bg-green-500 rounded-full opacity-60" />
+        ))}
       </div>
     </div>
   );

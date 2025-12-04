@@ -1,18 +1,42 @@
 import React, { useState, useMemo } from 'react';
-import { generateClusterData } from './services/topologyGenerator';
+import { generateClusterData, getTopologyStats } from './services/topologyGenerator';
 import LogicalGraph from './components/LogicalGraph';
 import PhysicalRack from './components/PhysicalRack';
 import { RAIL_COLORS, RAIL_NAMES, SU_COUNT } from './constants';
-import { LayoutGrid, Network, Cpu, Info } from 'lucide-react';
+import { LayoutGrid, Network, Cpu, Info, BookOpen } from 'lucide-react';
+
+/**
+ * DGX H100 SuperPOD Topology Visualizer
+ * 
+ * Educational tool showing the rail-optimized fat-tree network architecture.
+ * 
+ * KEY CONCEPTS:
+ * 
+ * 1. INTERNAL vs EXTERNAL connectivity:
+ *    - INTERNAL: NVSwitch (Cedar-7) connects 8 GPUs within each node via NVLink
+ *    - EXTERNAL: ConnectX-7 NICs connect nodes via InfiniBand (this visualizer)
+ * 
+ * 2. RAIL-OPTIMIZED topology:
+ *    - Each GPU has a dedicated ConnectX-7 NIC
+ *    - All GPU 0s connect to Rail 1, all GPU 1s to Rail 2, etc.
+ *    - Each rail forms an independent fat-tree
+ *    - Optimizes collective operations (all-reduce stays within one rail)
+ * 
+ * 3. FAT-TREE structure:
+ *    - 2 tiers: Leaf switches (per-SU) and Spine switches (global)
+ *    - Full bisection bandwidth (non-blocking)
+ *    - QM9700 64-port InfiniBand NDR switches
+ */
 
 const App: React.FC = () => {
-  const [viewMode, setViewMode] = useState<'PHYSICAL' | 'LOGICAL'>('PHYSICAL');
+  const [viewMode, setViewMode] = useState<'PHYSICAL' | 'LOGICAL'>('LOGICAL');
   const [activeRail, setActiveRail] = useState<number | null>(null);
+  const [showEducation, setShowEducation] = useState(true);
   
-  // Generate data once
   const data = useMemo(() => generateClusterData(), []);
+  const stats = useMemo(() => getTopologyStats(data), [data]);
 
-  // Group nodes by SU and Rack for Physical View
+  // Group nodes by rack for Physical View
   const racks = useMemo(() => {
     const rackMap = new Map<number, typeof data.nodes>();
     data.nodes.forEach(node => {
@@ -28,146 +52,236 @@ const App: React.FC = () => {
     <div className="flex flex-col h-screen bg-gray-950 text-gray-200 font-sans overflow-hidden">
       
       {/* Header */}
-      <header className="h-16 border-b border-gray-800 bg-gray-900/50 backdrop-blur flex items-center px-6 justify-between flex-shrink-0 z-50">
+      <header className="h-14 border-b border-gray-800 bg-gray-900/80 backdrop-blur 
+                         flex items-center px-6 justify-between flex-shrink-0 z-50">
         <div className="flex items-center gap-3">
-          <div className="w-8 h-8 bg-nvidia rounded flex items-center justify-center shadow-[0_0_15px_rgba(118,185,0,0.4)]">
+          <div className="w-8 h-8 bg-green-500 rounded flex items-center justify-center">
             <Cpu className="text-black w-5 h-5" />
           </div>
           <div>
-            <h1 className="font-bold text-lg tracking-tight text-white">DGX <span className="text-nvidia">H100</span> SuperPOD</h1>
-            <p className="text-[10px] text-gray-400 font-mono tracking-wider">127 NODES | RAIL-OPTIMIZED TOPOLOGY</p>
+            <h1 className="font-bold text-base tracking-tight text-white">
+              DGX H100 <span className="text-green-500">SuperPOD</span>
+            </h1>
+            <p className="text-[9px] text-gray-500 font-mono tracking-wide">
+              RAIL-OPTIMIZED FAT-TREE TOPOLOGY
+            </p>
           </div>
         </div>
 
-        <div className="flex bg-gray-900 p-1 rounded-lg border border-gray-800">
-          <button 
-            onClick={() => setViewMode('PHYSICAL')}
-            className={`flex items-center gap-2 px-4 py-1.5 rounded-md text-sm transition-all ${viewMode === 'PHYSICAL' ? 'bg-gray-800 text-white shadow-sm' : 'text-gray-500 hover:text-gray-300'}`}
+        <div className="flex items-center gap-4">
+          {/* Education Toggle */}
+          <button
+            onClick={() => setShowEducation(!showEducation)}
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded text-xs transition-colors
+              ${showEducation ? 'bg-blue-600 text-white' : 'bg-gray-800 text-gray-400'}`}
           >
-            <LayoutGrid size={14} /> Physical
+            <BookOpen size={12} />
+            Learn
           </button>
-          <button 
-            onClick={() => setViewMode('LOGICAL')}
-            className={`flex items-center gap-2 px-4 py-1.5 rounded-md text-sm transition-all ${viewMode === 'LOGICAL' ? 'bg-gray-800 text-white shadow-sm' : 'text-gray-500 hover:text-gray-300'}`}
-          >
-            <Network size={14} /> Logical
-          </button>
+          
+          {/* View Toggle */}
+          <div className="flex bg-gray-800 p-0.5 rounded-lg border border-gray-700">
+            <button 
+              onClick={() => setViewMode('LOGICAL')}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded text-xs transition-all
+                ${viewMode === 'LOGICAL' ? 'bg-gray-700 text-white' : 'text-gray-500 hover:text-gray-300'}`}
+            >
+              <Network size={12} /> Topology
+            </button>
+            <button 
+              onClick={() => setViewMode('PHYSICAL')}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded text-xs transition-all
+                ${viewMode === 'PHYSICAL' ? 'bg-gray-700 text-white' : 'text-gray-500 hover:text-gray-300'}`}
+            >
+              <LayoutGrid size={12} /> Physical
+            </button>
+          </div>
         </div>
       </header>
 
-      {/* Main Content Area */}
+      {/* Main Content */}
       <main className="flex-grow flex relative overflow-hidden">
         
-        {/* Sidebar - Controls */}
-        <aside className="w-64 bg-gray-900 border-r border-gray-800 p-4 flex flex-col gap-6 overflow-y-auto flex-shrink-0 z-40">
+        {/* Sidebar */}
+        <aside className="w-60 bg-gray-900 border-r border-gray-800 p-4 flex flex-col gap-5 
+                          overflow-y-auto flex-shrink-0 z-40">
           
           {/* Rail Selector */}
           <div>
-            <h3 className="text-xs font-semibold text-gray-500 uppercase tracking-wider mb-3">Compute Fabric Rails</h3>
-            <div className="space-y-1">
+            <h3 className="text-[10px] font-semibold text-gray-500 uppercase tracking-wider mb-2">
+              InfiniBand Rails
+            </h3>
+            <div className="space-y-0.5">
               <button 
                 onClick={() => setActiveRail(null)}
-                className={`w-full text-left px-3 py-2 rounded text-xs font-mono transition-colors border ${activeRail === null ? 'bg-gray-800 border-gray-600 text-white' : 'border-transparent text-gray-400 hover:bg-gray-800/50'}`}
+                className={`w-full text-left px-2.5 py-1.5 rounded text-[11px] font-mono transition-colors
+                  ${activeRail === null 
+                    ? 'bg-gray-800 text-white border border-gray-600' 
+                    : 'text-gray-500 hover:bg-gray-800/50 border border-transparent'}`}
               >
-                ALL RAILS (OVERVIEW)
+                ALL RAILS
               </button>
               {[1, 2, 3, 4, 5, 6, 7, 8].map(rail => (
                 <button
                   key={rail}
                   onClick={() => setActiveRail(rail)}
-                  className={`w-full flex items-center justify-between px-3 py-2 rounded text-xs font-mono transition-all border ${activeRail === rail ? 'bg-gray-800 border-gray-600' : 'border-transparent hover:bg-gray-800/50'}`}
+                  className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded 
+                              text-[11px] font-mono transition-all
+                    ${activeRail === rail 
+                      ? 'bg-gray-800 border border-gray-600' 
+                      : 'border border-transparent hover:bg-gray-800/50'}`}
                 >
-                  <span style={{ color: activeRail === rail ? 'white' : '#9ca3af' }}>{RAIL_NAMES[rail]}</span>
+                  <span className={activeRail === rail ? 'text-white' : 'text-gray-500'}>
+                    {RAIL_NAMES[rail]}
+                  </span>
                   <div 
-                    className="w-2 h-2 rounded-full shadow-[0_0_8px]"
-                    style={{ backgroundColor: RAIL_COLORS[rail], boxShadow: `0 0 5px ${RAIL_COLORS[rail]}` }}
+                    className="w-2 h-2 rounded-full"
+                    style={{ 
+                      backgroundColor: RAIL_COLORS[rail],
+                      boxShadow: activeRail === rail ? `0 0 8px ${RAIL_COLORS[rail]}` : 'none'
+                    }}
                   />
                 </button>
               ))}
             </div>
           </div>
 
-          {/* Stats / Info */}
-          <div className="bg-gray-950/50 rounded p-3 border border-gray-800 text-xs space-y-2">
-            <h4 className="text-gray-400 font-semibold mb-2 flex items-center gap-2"><Info size={12}/> Specifications</h4>
-            <div className="flex justify-between">
-              <span className="text-gray-500">Nodes</span>
-              <span className="text-gray-300">127</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-gray-500">GPUs</span>
-              <span className="text-gray-300">{127 * 8} x H100</span>
-            </div>
-             <div className="flex justify-between">
-              <span className="text-gray-500">Leaf Switches</span>
-              <span className="text-gray-300">{SU_COUNT * 8}</span>
-            </div>
-             <div className="flex justify-between">
-              <span className="text-gray-500">Spine Switches</span>
-              <span className="text-gray-300">16</span>
-            </div>
-            <div className="mt-3 pt-2 border-t border-gray-800">
-               <span className="text-gray-500 block mb-1">Total Bandwidth</span>
-               <span className="text-nvidia font-mono text-sm">57.6 TB/s (Bisection)</span>
+          {/* Statistics */}
+          <div className="bg-gray-950 rounded p-3 border border-gray-800 text-[11px]">
+            <h4 className="text-gray-500 font-semibold mb-2 flex items-center gap-1.5">
+              <Info size={10} /> Cluster Stats
+            </h4>
+            <div className="space-y-1.5">
+              <div className="flex justify-between">
+                <span className="text-gray-600">Compute Nodes</span>
+                <span className="text-gray-300 font-mono">{stats.computeNodes}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-gray-600">Total GPUs</span>
+                <span className="text-gray-300 font-mono">{stats.totalGPUs} × H100</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-gray-600">Leaf Switches</span>
+                <span className="text-gray-300 font-mono">{stats.leafSwitches}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-gray-600">Spine Switches</span>
+                <span className="text-gray-300 font-mono">{stats.spineSwitches}</span>
+              </div>
+              <div className="pt-2 mt-2 border-t border-gray-800">
+                <span className="text-gray-600 block mb-1">Bisection Bandwidth</span>
+                <span className="text-green-500 font-mono text-sm">
+                  {stats.totalBisectionBW} Tb/s
+                </span>
+              </div>
             </div>
           </div>
 
+          {/* Educational Panel */}
+          {showEducation && (
+            <div className="bg-blue-950/30 rounded p-3 border border-blue-900/50 text-[10px]">
+              <h4 className="text-blue-400 font-semibold mb-2">Why Rail-Optimized?</h4>
+              <div className="space-y-2 text-gray-400 leading-relaxed">
+                <p>
+                  <strong className="text-gray-300">All-reduce optimization:</strong> When GPUs 
+                  perform collective ops, GPU 0 on all nodes communicate via Rail 1 only.
+                </p>
+                <p>
+                  <strong className="text-gray-300">Traffic isolation:</strong> Each rail is an 
+                  independent fat-tree. Rail 1 congestion doesn't affect Rail 2.
+                </p>
+                <p>
+                  <strong className="text-gray-300">Locality:</strong> Data-parallel training 
+                  keeps gradient sync within one rail, reducing cross-rail traffic.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {/* Architecture Note */}
+          {showEducation && (
+            <div className="bg-gray-950 rounded p-3 border border-gray-800 text-[10px]">
+              <h4 className="text-yellow-500 font-semibold mb-2">⚠️ Important Distinction</h4>
+              <p className="text-gray-400 leading-relaxed">
+                This visualizer shows the <strong className="text-gray-300">external InfiniBand 
+                fabric</strong> (ConnectX-7 NICs).
+              </p>
+              <p className="text-gray-500 mt-2">
+                The internal NVSwitch (Cedar-7) connecting GPUs <em>within</em> each node 
+                is not shown here.
+              </p>
+            </div>
+          )}
         </aside>
 
-        {/* Visualization Stage */}
-        <div className="flex-grow bg-[#050a14] relative overflow-hidden">
+        {/* Visualization */}
+        <div className="flex-grow bg-gray-950 relative overflow-hidden">
           {viewMode === 'PHYSICAL' && (
-            <div className="absolute inset-0 overflow-x-auto overflow-y-hidden p-8 flex items-start">
-               <div className="flex gap-4">
-                  {/* Group Racks by SU usually, but just render strictly linearly for now */}
-                  {Array.from({length: SU_COUNT}).map((_, suIndex) => {
-                      // Filter racks belonging to this SU
-                      const suRacks = racks.filter(([id]) => Math.floor(id / 8) === suIndex); // Approx 8 racks per SU
+            <div className="absolute inset-0 overflow-x-auto overflow-y-auto p-6">
+              <div className="flex gap-6">
+                {Array.from({ length: SU_COUNT }).map((_, suIndex) => {
+                  const suRacks = racks.filter(([id]) => Math.floor(id / 8) === suIndex);
+                  
+                  return (
+                    <div key={suIndex} 
+                         className="flex gap-3 p-4 border border-dashed border-gray-800 
+                                    rounded-xl bg-gray-900/10">
+                      {/* SU Label */}
+                      <div className="w-6 flex items-center justify-center">
+                        <span className="-rotate-90 whitespace-nowrap text-xl font-bold 
+                                         text-gray-800 tracking-widest">
+                          SU {suIndex}
+                        </span>
+                      </div>
                       
-                      return (
-                        <div key={suIndex} className="flex gap-4 p-4 border border-dashed border-gray-800 rounded-xl bg-gray-900/20 mr-8">
-                             <div className="w-8 flex items-center justify-center">
-                                 <span className="-rotate-90 whitespace-nowrap text-2xl font-bold text-gray-800 tracking-widest">SCALABLE UNIT {suIndex + 1}</span>
-                             </div>
-                             {suRacks.map(([rackId, nodes]) => (
-                                <PhysicalRack key={rackId} rackId={rackId} nodes={nodes} activeRail={activeRail} />
-                             ))}
-                             {/* Network Rack Placeholder per SU */}
-                             <div className="w-72 bg-gray-900/50 border border-gray-800 rounded-lg flex flex-col items-center justify-center opacity-60">
-                                <Network className="text-gray-700 mb-2" size={48} />
-                                <span className="text-gray-500 font-mono text-xs">NETWORK RACK</span>
-                                <span className="text-gray-600 text-[10px] mt-1">8x Leaf Switches</span>
-                             </div>
-                        </div>
-                      )
-                  })}
-               </div>
+                      {/* Racks */}
+                      {suRacks.map(([rackId, nodes]) => (
+                        <PhysicalRack 
+                          key={rackId} 
+                          rackId={rackId} 
+                          nodes={nodes} 
+                          activeRail={activeRail} 
+                        />
+                      ))}
+                      
+                      {/* Network Rack */}
+                      <div className="w-48 bg-gray-900/30 border border-gray-800 rounded-lg 
+                                      flex flex-col items-center justify-center p-4">
+                        <Network className="text-gray-700 mb-2" size={32} />
+                        <span className="text-gray-500 font-mono text-[10px]">NETWORK</span>
+                        <span className="text-gray-600 text-[9px] mt-1">8× Leaf (QM9700)</span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           )}
 
           {viewMode === 'LOGICAL' && (
-            <div className="w-full h-full flex items-center justify-center">
-                <LogicalGraph 
-                  data={data} 
-                  activeRail={activeRail} 
-                  width={window.innerWidth - 256} // subtract sidebar
-                  height={window.innerHeight - 64} // subtract header
-                />
-            </div>
+            <LogicalGraph 
+              data={data} 
+              activeRail={activeRail} 
+              width={Math.max(800, window.innerWidth - 240)}
+              height={Math.max(500, window.innerHeight - 56)}
+            />
           )}
           
-          {/* Legend Overlay */}
-          {activeRail && (
-             <div className="absolute top-6 right-6 bg-black/80 backdrop-blur border border-gray-700 p-4 rounded-lg max-w-sm pointer-events-none">
-                <h4 className="text-nvidia font-bold mb-1">{RAIL_NAMES[activeRail]} ISOLATION</h4>
-                <p className="text-xs text-gray-300">
-                    Visualizing exclusively the traffic path for GPU {(activeRail - 1)}. 
-                    In this mode, all other rails are dimmed. Notice the independent fat-tree structure formed by the {activeRail === 1 ? 'Red' : 'Active'} links connecting specific Cedar-7 ports to their dedicated Leaf and Spine switches.
-                </p>
-             </div>
+          {/* Active Rail Info */}
+          {activeRail && viewMode === 'LOGICAL' && (
+            <div className="absolute top-4 left-4 bg-black/80 backdrop-blur border 
+                            border-gray-700 p-4 rounded-lg max-w-xs">
+              <h4 className="font-bold mb-1" style={{ color: RAIL_COLORS[activeRail] }}>
+                {RAIL_NAMES[activeRail]}
+              </h4>
+              <p className="text-[11px] text-gray-400 leading-relaxed">
+                Showing the independent fat-tree for GPU {activeRail - 1}. 
+                All {stats.computeNodes} nodes connect to this rail's 4 leaf switches, 
+                which uplink to 2 spine switches.
+              </p>
+            </div>
           )}
         </div>
-
       </main>
     </div>
   );

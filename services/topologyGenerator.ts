@@ -1,66 +1,98 @@
-import { ClusterData, DGXNode, NodeType, Switch, Link, CableType, PortMap } from '../types';
-import { PORT_MAPPING_TEMPLATE, NODES_PER_SU, SU_COUNT, LEAFS_PER_SU, SPINES_PER_RAIL } from '../constants';
+import { 
+  ClusterData, DGXNode, NodeType, Switch, Link, CableType, ConnectX7Port 
+} from '../types';
+import { 
+  PORT_MAPPING_TEMPLATE, NODES_PER_SU, SU_COUNT, SPINES_PER_RAIL,
+  SWITCH_PORTS, PORT_BANDWIDTH_GBPS
+} from '../constants';
 
+/**
+ * Generates the complete SuperPOD topology data
+ * 
+ * Architecture:
+ * - 8 independent fat-trees (one per rail)
+ * - Each rail connects all GPU N's across all nodes
+ * - 2-tier fat-tree: Leaf switches (per-SU) and Spine switches (global)
+ */
 export const generateClusterData = (): ClusterData => {
   const nodes: DGXNode[] = [];
   const switches: Switch[] = [];
   const links: Link[] = [];
 
-  // 1. Generate Spine Switches (Global)
-  // 8 Rails * 2 Switches = 16 Spine Switches
-  for (let r = 1; r <= 8; r++) {
+  // ============================================
+  // STEP 1: Generate Spine Switches (Global)
+  // ============================================
+  // 8 rails × 2 spines = 16 total spine switches
+  // Spines provide inter-SU connectivity within each rail
+  for (let rail = 1; rail <= 8; rail++) {
     for (let s = 1; s <= SPINES_PER_RAIL; s++) {
       switches.push({
-        id: `SPINE-R${r}-${s}`,
+        id: `SPINE-R${rail}-${s}`,
         type: NodeType.SWITCH_SPINE,
-        railId: r,
-        tier: 'Spine'
+        railId: rail,
+        tier: 'Spine',
+        portCount: SWITCH_PORTS
       });
     }
   }
 
-  // 2. Generate SUs (Scalable Units)
+  // ============================================
+  // STEP 2: Generate Scalable Units
+  // ============================================
   let globalNodeIndex = 0;
 
   for (let su = 0; su < SU_COUNT; su++) {
     
-    // A. Generate Leaf Switches for this SU
-    // 8 Rails * 1 Switch = 8 Leaf Switches per SU
-    for (let r = 1; r <= 8; r++) {
-      const leafId = `LEAF-SU${su}-R${r}`;
+    // --------------------------------------------
+    // 2A: Generate Leaf Switches for this SU
+    // --------------------------------------------
+    // 8 leaf switches per SU (one per rail)
+    for (let rail = 1; rail <= 8; rail++) {
+      const leafId = `LEAF-SU${su}-R${rail}`;
       switches.push({
         id: leafId,
         type: NodeType.SWITCH_LEAF,
-        railId: r,
+        railId: rail,
         suId: su,
-        tier: 'Leaf'
+        tier: 'Leaf',
+        portCount: SWITCH_PORTS
       });
 
-      // B. Connect Leaf to Spines (Inter-SU Fabric)
-      // Connect this Leaf (Rail X) to all Spines belonging to Rail X
-      const railSpines = switches.filter(s => s.type === NodeType.SWITCH_SPINE && s.railId === r);
+      // --------------------------------------------
+      // 2B: Connect Leaf to Spines (Uplinks)
+      // --------------------------------------------
+      // Each leaf connects to both spines on its rail
+      // This provides redundancy and full bisection bandwidth
+      const railSpines = switches.filter(
+        s => s.type === NodeType.SWITCH_SPINE && s.railId === rail
+      );
+      
       railSpines.forEach(spine => {
+        // In reality, multiple uplink ports - simplified to single link here
         links.push({
           source: leafId,
           target: spine.id,
-          railId: r,
-          type: CableType.AOC
+          railId: rail,
+          type: CableType.AOC,  // Inter-SU always optical
+          bandwidth: PORT_BANDWIDTH_GBPS
         });
       });
     }
 
-    // C. Generate Compute Nodes
+    // --------------------------------------------
+    // 2C: Generate Compute Nodes
+    // --------------------------------------------
     for (let n = 0; n < NODES_PER_SU; n++) {
-      const isManagementSlot = su === 0 && n === 0; // First slot of first SU is UFM
+      const isManagementSlot = su === 0 && n === 0;
+      const rackId = (su * 8) + Math.floor(n / 4); // 4 nodes per rack
       
       if (isManagementSlot) {
-        // Placeholder for UFM, no compute rails connected in this viz scope usually, 
-        // but for completeness we add the node object without rails or customized.
+        // UFM Management Node - doesn't participate in compute fabric
         nodes.push({
           id: `UFM-MGMT`,
           suId: su,
-          rackId: Math.floor(n / 4), // 4 nodes per rack
-          uPosition: 0,
+          rackId: rackId,
+          uPosition: n % 4,
           type: NodeType.UFM_MGMT,
           ports: []
         });
@@ -68,34 +100,42 @@ export const generateClusterData = (): ClusterData => {
         continue;
       }
 
-      const nodeId = `DGX-${globalNodeIndex}`;
-      const rackId = (su * 8) + Math.floor(n / 4); // 8 racks per SU approx
+      const nodeId = `DGX-${String(globalNodeIndex).padStart(3, '0')}`;
 
-      // Map ports for this node based on template
-      const nodePorts: PortMap[] = PORT_MAPPING_TEMPLATE.map(t => ({
-        portLabel: t.label,
-        gpuId: t.gpu,
-        railId: t.rail,
-        connectedSwitchId: `LEAF-SU${su}-R${t.rail}`
+      // --------------------------------------------
+      // 2D: Map ConnectX-7 Ports
+      // --------------------------------------------
+      // Each DGX H100 has 8 ConnectX-7 NICs
+      // Each NIC is dedicated to one GPU and connects to one rail
+      const nodePorts: ConnectX7Port[] = PORT_MAPPING_TEMPLATE.map(template => ({
+        portLabel: template.label,
+        nicId: template.nic,
+        gpuId: template.gpu,
+        railId: template.rail,
+        connectedLeafId: `LEAF-SU${su}-R${template.rail}`
       }));
 
       nodes.push({
         id: nodeId,
         suId: su,
         rackId: rackId,
-        uPosition: n % 4, // Simplification for visualization
+        uPosition: n % 4,
         type: NodeType.DGX_H100,
         ports: nodePorts
       });
 
-      // D. Connect Node to Leafs (Intra-SU Fabric)
+      // --------------------------------------------
+      // 2E: Connect Node to Leafs (Downlinks)
+      // --------------------------------------------
+      // Each ConnectX-7 port connects to its rail's leaf switch
       nodePorts.forEach(port => {
-        if (port.connectedSwitchId) {
+        if (port.connectedLeafId) {
           links.push({
             source: nodeId,
-            target: port.connectedSwitchId,
+            target: port.connectedLeafId,
             railId: port.railId,
-            type: CableType.DAC // Within SU (usually DAC if close, but assuming DAC for visualization)
+            type: CableType.DAC,  // Within SU, typically copper
+            bandwidth: PORT_BANDWIDTH_GBPS
           });
         }
       });
@@ -105,4 +145,32 @@ export const generateClusterData = (): ClusterData => {
   }
 
   return { nodes, switches, links };
+};
+
+/**
+ * Calculate topology statistics
+ */
+export const getTopologyStats = (data: ClusterData) => {
+  const computeNodes = data.nodes.filter(n => n.type === NodeType.DGX_H100);
+  const leafSwitches = data.switches.filter(s => s.tier === 'Leaf');
+  const spineSwitches = data.switches.filter(s => s.tier === 'Spine');
+  
+  const totalGPUs = computeNodes.length * 8;
+  const linksPerRail = data.links.filter(l => l.railId === 1).length;
+  
+  // Bisection bandwidth calculation
+  // Per rail: 32 node-to-leaf links × 400 Gb/s going up through spines
+  const bisectionBWPerRail = (NODES_PER_SU * SU_COUNT - 1) * PORT_BANDWIDTH_GBPS / 1000; // Tb/s
+  const totalBisectionBW = bisectionBWPerRail * 8;
+
+  return {
+    computeNodes: computeNodes.length,
+    totalGPUs,
+    leafSwitches: leafSwitches.length,
+    spineSwitches: spineSwitches.length,
+    totalLinks: data.links.length,
+    linksPerRail,
+    bisectionBWPerRail: bisectionBWPerRail.toFixed(1),
+    totalBisectionBW: totalBisectionBW.toFixed(1)
+  };
 };
