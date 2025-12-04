@@ -2,7 +2,9 @@
 export default {
   content: [
     "./index.html",
-    "./**/*.{js,ts,jsx,tsx}",
+    "./*.{js,ts,jsx,tsx}",
+    "./components/**/*.{js,ts,jsx,tsx}",
+    "./services/**/*.{js,ts,jsx,tsx}"
   ],
   theme: {
     extend: {
@@ -11,8 +13,6 @@ export default {
         'nvidia-dark': '#5e9400',
         gray: {
           850: '#1f2937',
-          900: '#111827',
-          950: '#030712',
         }
       }
     },
