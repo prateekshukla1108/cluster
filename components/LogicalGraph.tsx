@@ -1,4 +1,5 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useEffect, useRef } from 'react';
+import { select, zoom, ZoomBehavior } from 'd3';
 import { ClusterData, NodeType } from '../types';
 import { RAIL_COLORS, SU_COUNT } from '../constants';
 
@@ -20,7 +21,9 @@ interface Props {
  * When a rail is selected, only that rail's independent fat-tree is highlighted
  */
 const LogicalGraph: React.FC<Props> = ({ data, activeRail, width, height }) => {
-  
+  const svgRef = useRef<SVGSVGElement>(null);
+  const gRef = useRef<SVGGElement>(null);
+
   const layout = useMemo(() => {
     const padding = { top: 60, bottom: 40, left: 60, right: 60 };
     const usableWidth = width - padding.left - padding.right;
@@ -100,6 +103,23 @@ const LogicalGraph: React.FC<Props> = ({ data, activeRail, width, height }) => {
     };
   }, [data, activeRail, width, height]);
 
+  useEffect(() => {
+    if (!svgRef.current || !gRef.current) return;
+
+    const svg = select(svgRef.current);
+    const g = select(gRef.current);
+
+    const zoomBehavior = zoom<SVGSVGElement, unknown>()
+      .scaleExtent([0.5, 4])
+      .on('zoom', (event) => {
+        g.attr('transform', event.transform);
+      });
+
+    svg.call(zoomBehavior);
+
+    // Optional: Initial zoom centering could be added here
+  }, [width, height]); // Re-attach if dimensions change
+
   const getNodePos = (id: string) => {
     return layout.spinePositions.get(id) || 
            layout.leafPositions.get(id) || 
@@ -108,186 +128,200 @@ const LogicalGraph: React.FC<Props> = ({ data, activeRail, width, height }) => {
   };
 
   return (
-    <svg width={width} height={height} className="bg-gray-950">
-      {/* Background grid */}
+    <svg ref={svgRef} width={width} height={height} className="bg-gray-950 cursor-move">
+      {/* Background grid pattern definition */}
       <defs>
         <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
           <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#1f2937" strokeWidth="0.5" />
         </pattern>
       </defs>
-      <rect width={width} height={height} fill="url(#grid)" />
-      
-      {/* Tier Labels */}
-      <text x={20} y={layout.spineY + 4} className="fill-gray-600 text-[10px] font-mono">
-        SPINE
-      </text>
-      <text x={20} y={layout.leafY + 4} className="fill-gray-600 text-[10px] font-mono">
-        LEAF
-      </text>
-      <text x={20} y={layout.nodeY + 4} className="fill-gray-600 text-[10px] font-mono">
-        NODES
-      </text>
-      
-      {/* SU Boundaries */}
-      {Array.from({ length: SU_COUNT }).map((_, i) => {
-        const suWidth = (width - layout.padding.left - layout.padding.right) / SU_COUNT;
-        const x = layout.padding.left + i * suWidth;
-        return (
-          <g key={i}>
-            <rect
-              x={x + 5}
-              y={layout.leafY - 30}
-              width={suWidth - 10}
-              height={height - layout.leafY - 20}
-              fill="none"
-              stroke="#374151"
-              strokeWidth="1"
-              strokeDasharray="4 4"
-              rx="8"
-            />
-            <text
-              x={x + suWidth / 2}
-              y={layout.leafY - 40}
-              textAnchor="middle"
-              className="fill-gray-500 text-[11px] font-mono"
-            >
-              SU {i}
-            </text>
-          </g>
-        );
-      })}
-      
-      {/* Links - Node to Leaf */}
-      <g opacity={0.4}>
-        {layout.activeLinks
-          .filter(link => link.source.startsWith('DGX'))
-          .map((link, i) => {
-            const source = getNodePos(link.source);
-            const target = getNodePos(link.target);
-            const color = RAIL_COLORS[link.railId] || '#666';
-            return (
-              <line
-                key={`n2l-${i}`}
-                x1={source.x}
-                y1={source.y}
-                x2={target.x}
-                y2={target.y}
-                stroke={color}
-                strokeWidth={activeRail ? 1.5 : 0.3}
-                opacity={activeRail ? 0.6 : 0.2}
-              />
-            );
-          })}
-      </g>
-      
-      {/* Links - Leaf to Spine */}
-      <g>
-        {layout.activeLinks
-          .filter(link => link.source.startsWith('LEAF'))
-          .map((link, i) => {
-            const source = getNodePos(link.source);
-            const target = getNodePos(link.target);
-            const color = RAIL_COLORS[link.railId] || '#666';
-            return (
-              <line
-                key={`l2s-${i}`}
-                x1={source.x}
-                y1={source.y}
-                x2={target.x}
-                y2={target.y}
-                stroke={color}
-                strokeWidth={activeRail ? 3 : 1}
-                opacity={activeRail ? 0.8 : 0.4}
-              />
-            );
-          })}
-      </g>
-      
-      {/* Spine Switches */}
-      {layout.activeSpines.map(spine => {
-        const pos = layout.spinePositions.get(spine.id);
-        if (!pos) return null;
-        const color = RAIL_COLORS[spine.railId];
-        return (
-          <g key={spine.id}>
-            <circle
-              cx={pos.x}
-              cy={pos.y}
-              r={activeRail ? 14 : 10}
-              fill="#111"
-              stroke={color}
-              strokeWidth={2}
-            />
-            <text
-              x={pos.x}
-              y={pos.y + 3}
-              textAnchor="middle"
-              className="fill-white text-[8px] font-mono font-bold"
-            >
-              S
-            </text>
-            {activeRail && (
-              <text
-                x={pos.x}
-                y={pos.y - 20}
-                textAnchor="middle"
-                className="fill-gray-400 text-[8px] font-mono"
-              >
-                {spine.id.split('-').slice(1).join('-')}
-              </text>
-            )}
-          </g>
-        );
-      })}
-      
-      {/* Leaf Switches */}
-      {layout.activeLeafs.map(leaf => {
-        const pos = layout.leafPositions.get(leaf.id);
-        if (!pos) return null;
-        const color = RAIL_COLORS[leaf.railId];
-        return (
-          <g key={leaf.id}>
-            <rect
-              x={pos.x - (activeRail ? 10 : 6)}
-              y={pos.y - (activeRail ? 10 : 6)}
-              width={activeRail ? 20 : 12}
-              height={activeRail ? 20 : 12}
-              rx={3}
-              fill="#111"
-              stroke={color}
-              strokeWidth={2}
-            />
-            <text
-              x={pos.x}
-              y={pos.y + 3}
-              textAnchor="middle"
-              className="fill-white text-[7px] font-mono font-bold"
-            >
-              L
-            </text>
-          </g>
-        );
-      })}
-      
-      {/* Node Dots (simplified) */}
-      {data.nodes
-        .filter(n => n.type === NodeType.DGX_H100)
-        .map(node => {
-          const pos = layout.nodePositions.get(node.id);
-          if (!pos) return null;
+
+      {/* Zoomable Content Group */}
+      <g ref={gRef}>
+        {/* Infinite Grid Background */}
+        {/* We make this large enough to cover zooming out, centered on the view */}
+        <rect 
+          x={-width * 2} 
+          y={-height * 2} 
+          width={width * 5} 
+          height={height * 5} 
+          fill="url(#grid)" 
+        />
+        
+        {/* Tier Labels */}
+        <text x={20} y={layout.spineY + 4} className="fill-gray-600 text-[10px] font-mono">
+          SPINE
+        </text>
+        <text x={20} y={layout.leafY + 4} className="fill-gray-600 text-[10px] font-mono">
+          LEAF
+        </text>
+        <text x={20} y={layout.nodeY + 4} className="fill-gray-600 text-[10px] font-mono">
+          NODES
+        </text>
+        
+        {/* SU Boundaries */}
+        {Array.from({ length: SU_COUNT }).map((_, i) => {
+          const suWidth = (width - layout.padding.left - layout.padding.right) / SU_COUNT;
+          const x = layout.padding.left + i * suWidth;
           return (
-            <circle
-              key={node.id}
-              cx={pos.x}
-              cy={pos.y}
-              r={activeRail ? 4 : 3}
-              fill="#22c55e"
-              opacity={activeRail ? 1 : 0.6}
-            >
-              <title>{node.id}</title>
-            </circle>
+            <g key={i}>
+              <rect
+                x={x + 5}
+                y={layout.leafY - 30}
+                width={suWidth - 10}
+                height={height - layout.leafY - 20}
+                fill="none"
+                stroke="#374151"
+                strokeWidth="1"
+                strokeDasharray="4 4"
+                rx="8"
+              />
+              <text
+                x={x + suWidth / 2}
+                y={layout.leafY - 40}
+                textAnchor="middle"
+                className="fill-gray-500 text-[11px] font-mono"
+              >
+                SU {i}
+              </text>
+            </g>
           );
         })}
+        
+        {/* Links - Node to Leaf */}
+        <g opacity={0.4}>
+          {layout.activeLinks
+            .filter(link => link.source.startsWith('DGX'))
+            .map((link, i) => {
+              const source = getNodePos(link.source);
+              const target = getNodePos(link.target);
+              const color = RAIL_COLORS[link.railId] || '#666';
+              return (
+                <line
+                  key={`n2l-${i}`}
+                  x1={source.x}
+                  y1={source.y}
+                  x2={target.x}
+                  y2={target.y}
+                  stroke={color}
+                  strokeWidth={activeRail ? 1.5 : 0.3}
+                  opacity={activeRail ? 0.6 : 0.2}
+                />
+              );
+            })}
+        </g>
+        
+        {/* Links - Leaf to Spine */}
+        <g>
+          {layout.activeLinks
+            .filter(link => link.source.startsWith('LEAF'))
+            .map((link, i) => {
+              const source = getNodePos(link.source);
+              const target = getNodePos(link.target);
+              const color = RAIL_COLORS[link.railId] || '#666';
+              return (
+                <line
+                  key={`l2s-${i}`}
+                  x1={source.x}
+                  y1={source.y}
+                  x2={target.x}
+                  y2={target.y}
+                  stroke={color}
+                  strokeWidth={activeRail ? 3 : 1}
+                  opacity={activeRail ? 0.8 : 0.4}
+                />
+              );
+            })}
+        </g>
+        
+        {/* Spine Switches */}
+        {layout.activeSpines.map(spine => {
+          const pos = layout.spinePositions.get(spine.id);
+          if (!pos) return null;
+          const color = RAIL_COLORS[spine.railId];
+          return (
+            <g key={spine.id}>
+              <circle
+                cx={pos.x}
+                cy={pos.y}
+                r={activeRail ? 14 : 10}
+                fill="#111"
+                stroke={color}
+                strokeWidth={2}
+              />
+              <text
+                x={pos.x}
+                y={pos.y + 3}
+                textAnchor="middle"
+                className="fill-white text-[8px] font-mono font-bold"
+              >
+                S
+              </text>
+              {activeRail && (
+                <text
+                  x={pos.x}
+                  y={pos.y - 20}
+                  textAnchor="middle"
+                  className="fill-gray-400 text-[8px] font-mono"
+                >
+                  {spine.id.split('-').slice(1).join('-')}
+                </text>
+              )}
+            </g>
+          );
+        })}
+        
+        {/* Leaf Switches */}
+        {layout.activeLeafs.map(leaf => {
+          const pos = layout.leafPositions.get(leaf.id);
+          if (!pos) return null;
+          const color = RAIL_COLORS[leaf.railId];
+          return (
+            <g key={leaf.id}>
+              <rect
+                x={pos.x - (activeRail ? 10 : 6)}
+                y={pos.y - (activeRail ? 10 : 6)}
+                width={activeRail ? 20 : 12}
+                height={activeRail ? 20 : 12}
+                rx={3}
+                fill="#111"
+                stroke={color}
+                strokeWidth={2}
+              />
+              <text
+                x={pos.x}
+                y={pos.y + 3}
+                textAnchor="middle"
+                className="fill-white text-[7px] font-mono font-bold"
+              >
+                L
+              </text>
+            </g>
+          );
+        })}
+        
+        {/* Node Dots (simplified) */}
+        {data.nodes
+          .filter(n => n.type === NodeType.DGX_H100)
+          .map(node => {
+            const pos = layout.nodePositions.get(node.id);
+            if (!pos) return null;
+            return (
+              <circle
+                key={node.id}
+                cx={pos.x}
+                cy={pos.y}
+                r={activeRail ? 4 : 3}
+                fill="#22c55e"
+                opacity={activeRail ? 1 : 0.6}
+              >
+                <title>{node.id}</title>
+              </circle>
+            );
+          })}
+      </g>
+      
+      {/* STATIC HUD ELEMENTS (Do not zoom) */}
       
       {/* Legend */}
       <g transform={`translate(${width - 180}, 20)`}>
